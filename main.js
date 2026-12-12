@@ -895,6 +895,7 @@ class openknx extends utils.Adapter {
                         writeVal = new Function("value", `return ${gaData.native.linkedStateConvert}`)(writeVal);
                     } catch (e) {
                         this.log.warn(`Direct Link convert error for ${gaData.native.address}: ${e.message}`);
+                        return "convert error";
                     }
                 }
 
@@ -907,22 +908,27 @@ class openknx extends utils.Adapter {
                         mode,
                     });
                     this.log.debug(
-                        `Direct Link queued [${mode}]: ${id}=${JSON.stringify(writeVal)} → ${gaData.native.address} (queue=${this.linkedWriteQueue.size})`,
+                        `Direct Link queued [${mode}]: ${id}=${tools.formatValue(writeVal)} → ${gaData.native.address} (queue=${this.linkedWriteQueue.size})`,
                     );
                     this.startLinkedWriteDrain();
                     return "queued";
                 }
 
                 this.log.debug(
-                    `Direct Link [${mode}]: ${id} changed to ${JSON.stringify(state.val)}, writing ${JSON.stringify(writeVal)} to GA ${gaData.native.address}`,
+                    `Direct Link [${mode}]: ${id} changed to ${JSON.stringify(state.val)}, writing ${tools.formatValue(writeVal)} to GA ${gaData.native.address}`,
                 );
-                try {
-                    this.knxConnection.write(gaData.native.address, writeVal, gaData.native.dpt);
-                    this.trackOutboundWrite(`direct:${mode}`, gaData.native.address);
-                    this.cyclicLastSent.set(linkedKnxId, Date.now());
-                } catch (e) {
-                    this.log.warn(`Direct Link write failed for ${gaData.native.address}: ${e.message}`);
+                const sendError = this.sendValue(
+                    "write",
+                    gaData.native.address,
+                    writeVal,
+                    gaData.native.dpt,
+                    `Direct Link ${id}`,
+                );
+                if (sendError) {
+                    return sendError;
                 }
+                this.trackOutboundWrite(`direct:${mode}`, gaData.native.address);
+                this.cyclicLastSent.set(linkedKnxId, Date.now());
                 if (this.isForeign) {
                     this.setForeignState(linkedKnxId, { val: writeVal, ack: true });
                 } else {
@@ -954,6 +960,21 @@ class openknx extends utils.Adapter {
 
         const dpt = gaData.native.dpt;
         const ga = gaData.native.address;
+
+        // a read request ignores the value, so it must not be blocked by value validation below
+        if (state.c == "GroupValue_Read" || state.q == 0x10) {
+            // interface to trigger GrouValue_Read is this object comment or StateQuality 16
+            this.log.debug(`Outbound GroupValue_Read to GA ${ga}`);
+            try {
+                this.knxConnection.read(ga);
+                this.trackOutboundWrite("read");
+            } catch (e) {
+                this.log.warn(`GroupValue_Read failed for ${ga}: ${e.message}`);
+            }
+            // ack is generated with GroupValue_Response via indication event
+            return "read";
+        }
+
         let knxVal = state.val;
         let rawVal;
 
@@ -986,28 +1007,8 @@ class openknx extends utils.Adapter {
                 );
             }
             // else take plain value
-        } else if (gaData.native.valuetype == "composite" || /^DPT([23]|18)\b/.test(dpt)) {
-            // composite DPTs: knxultimate expects objects, but accept numeric values too for broad compatibility
-            if (typeof knxVal === "number") {
-                if (/^DPT2\b/.test(dpt)) {
-                    // @ts-expect-error knxVal becomes object for knxultimate
-                    knxVal = { priority: !!(knxVal & 2), data: !!(knxVal & 1) };
-                } else if (/^DPT3\b/.test(dpt)) {
-                    // @ts-expect-error knxVal becomes object for knxultimate
-                    knxVal = { decr_incr: (knxVal >> 3) & 1, data: knxVal & 7 };
-                } else if (/^DPT18\b/.test(dpt)) {
-                    // @ts-expect-error knxVal becomes object for knxultimate
-                    knxVal = { save_recall: (knxVal >> 7) & 1, scenenumber: (knxVal & 0x3f) + 1 };
-                }
-            } else if (typeof knxVal !== "object") {
-                try {
-                    // @ts-expect-error knxVal is a string
-                    knxVal = JSON.parse(knxVal);
-                } catch {
-                    this.log.warn(`Cannot parse composite value "${knxVal}" as JSON for GA ${ga} (DPT ${dpt})`);
-                    return "unsupported value";
-                }
-            }
+        } else if (tools.isObjectValueDPT(dpt)) {
+            // JSON strings and numeric raw values are converted to objects in sendValue
         } else if (tools.isStringDPT(dpt)) {
             // take plain value
         } else if (tools.isUnknownDPT(dpt)) {
@@ -1027,18 +1028,7 @@ class openknx extends utils.Adapter {
             );
         }
 
-        if (state.c == "GroupValue_Read" || state.q == 0x10) {
-            // interface to trigger GrouValue_Read is this object comment or StateQuality 16
-            this.log.debug(`Outbound GroupValue_Read to GA ${ga}`);
-            try {
-                this.knxConnection.read(ga);
-                this.trackOutboundWrite("read");
-            } catch (e) {
-                this.log.warn(`GroupValue_Read failed for ${ga}: ${e.message}`);
-            }
-            // ack is generated with GroupValue_Response via indication event
-            return "read";
-        } else if (gaData.common.write) {
+        if (gaData.common.write) {
             this.log.debug(
                 `Outbound GroupValue_Write to ${ga} value: ${isRaw ? rawVal : JSON.stringify(knxVal)} from ${id} (queue: ${this.knxConnection?.commandQueue?.length || 0})`,
             );
@@ -1050,14 +1040,10 @@ class openknx extends utils.Adapter {
                     this.trackOutboundWrite("raw");
                     return "write raw";
                 }
-                // check if knxultimate can encode the value before sending
-                const apdu = {};
-                // @ts-expect-error populateAPDU fills the empty object
-                dptlib.populateAPDU(knxVal, apdu, dpt);
-                if (!apdu.data) {
-                    this.log.warn(`Value ${JSON.stringify(knxVal)} could not be encoded for DPT ${dpt} on ${ga}`);
+                const sendError = this.sendValue("write", ga, knxVal, dpt, `Write ${id}`);
+                if (sendError) {
+                    return sendError;
                 }
-                this.knxConnection.write(ga, knxVal, dpt);
                 this.trackOutboundWrite("write");
 
                 // KNX Compat Mode: After write, sync value from linked status GA
@@ -1206,16 +1192,22 @@ class openknx extends utils.Adapter {
                 if (!this.connected || !this.knxConnection) {
                     return;
                 }
-                try {
-                    this.knxConnection.write(gaData.native.address, writeVal, gaData.native.dpt);
-                    this.trackOutboundWrite("sync");
-                    this.cyclicLastSent.set(knxId, Date.now());
-                    this.log.debug(
-                        `Direct Link sync: ${foreignId}=${JSON.stringify(writeVal)} → ${gaData.native.address}`,
-                    );
-                } catch (e) {
-                    this.log.warn(`Direct Link sync failed for ${foreignId}: ${e.message}`);
+                if (
+                    this.sendValue(
+                        "write",
+                        gaData.native.address,
+                        writeVal,
+                        gaData.native.dpt,
+                        `Direct Link sync ${foreignId}`,
+                    )
+                ) {
+                    return;
                 }
+                this.trackOutboundWrite("sync");
+                this.cyclicLastSent.set(knxId, Date.now());
+                this.log.debug(
+                    `Direct Link sync: ${foreignId}=${tools.formatValue(writeVal)} → ${gaData.native.address}`,
+                );
             }, i * SYNC_STAGGER_MS);
             this.syncTimeouts.push(t);
         }
@@ -1275,11 +1267,21 @@ class openknx extends utils.Adapter {
                                 return;
                             }
                         }
-                        this.knxConnection.write(gaData.native.address, writeVal, gaData.native.dpt);
+                        if (
+                            this.sendValue(
+                                "write",
+                                gaData.native.address,
+                                writeVal,
+                                gaData.native.dpt,
+                                `Cyclic send ${foreignId}`,
+                            )
+                        ) {
+                            return;
+                        }
                         this.trackOutboundWrite("cyclic");
                         this.cyclicLastSent.set(knxId, Date.now());
                         this.log.debug(
-                            `Cyclic send: ${foreignId}=${JSON.stringify(writeVal)} → ${gaData.native.address}`,
+                            `Cyclic send: ${foreignId}=${tools.formatValue(writeVal)} → ${gaData.native.address}`,
                         );
                     } catch (e) {
                         this.log.warn(`Cyclic send failed for ${gaData.native.address}: ${e.message}`);
@@ -1401,16 +1403,14 @@ class openknx extends utils.Adapter {
             const firstKey = this.linkedWriteQueue.keys().next().value;
             const entry = this.linkedWriteQueue.get(firstKey);
             this.linkedWriteQueue.delete(firstKey);
-            try {
-                this.knxConnection.write(firstKey, entry.writeVal, entry.dpt);
-                this.trackOutboundWrite(`queue:${entry.mode}`);
-                this.cyclicLastSent.set(entry.knxId, Date.now());
-                this.log.debug(
-                    `Direct Link drained [${entry.mode}]: ${firstKey}=${JSON.stringify(entry.writeVal)} (queue=${this.linkedWriteQueue.size})`,
-                );
-            } catch (e) {
-                this.log.warn(`Direct Link drain write failed for ${firstKey}: ${e.message}`);
+            if (this.sendValue("write", firstKey, entry.writeVal, entry.dpt, `Direct Link drain ${entry.foreignId}`)) {
+                return;
             }
+            this.trackOutboundWrite(`queue:${entry.mode}`);
+            this.cyclicLastSent.set(entry.knxId, Date.now());
+            this.log.debug(
+                `Direct Link drained [${entry.mode}]: ${firstKey}=${tools.formatValue(entry.writeVal)} (queue=${this.linkedWriteQueue.size})`,
+            );
             try {
                 if (this.isForeign) {
                     this.setForeignState(entry.knxId, { val: entry.writeVal, ack: true });
@@ -1428,6 +1428,32 @@ class openknx extends utils.Adapter {
             clearInterval(this.linkedWriteDrainTimer);
             this.linkedWriteDrainTimer = undefined;
         }
+    }
+
+    /**
+     * Prepare a value for its DPT and hand it to knxultimate. Nothing is sent when the value
+     * cannot be prepared or encoded, or when the send call throws.
+     *
+     * @param {"write" | "respond"} service
+     * @param {string} ga
+     * @param {unknown} val
+     * @param {string} dpt
+     * @param {string} label prefix for log messages
+     * @returns {string | null} null when sent, otherwise the reason
+     */
+    sendValue(service, ga, val, dpt, label) {
+        try {
+            const prepared = tools.prepareSendValue(val, dpt);
+            if (prepared.error) {
+                this.log.warn(`${label}: ${prepared.message} for GA ${ga} (DPT ${dpt}), not sent`);
+                return prepared.error;
+            }
+            this.knxConnection[service](ga, prepared.value, dpt);
+        } catch (e) {
+            this.log.error(`${label}: ${service} to ${ga} failed: ${e.message || e}`);
+            return `${service} error`;
+        }
+        return null;
     }
 
     trackOutboundWrite(mode, ga) {
@@ -2089,13 +2115,31 @@ class openknx extends utils.Adapter {
                         // Direct Link: Respond with linked foreign state value
                         if (data.native.linkedState) {
                             this.getForeignState(data.native.linkedState, (fErr, fState) => {
-                                if (!fErr && fState && fState.val != null) {
+                                if (fErr || !fState || fState.val == null) {
+                                    return;
+                                }
+                                // respond with the same value a linked write would send
+                                let respondVal = fState.val;
+                                if (data.native.linkedStateConvert) {
                                     try {
-                                        this.knxConnection.respond(dest, fState.val, data.native.dpt);
-                                        this.log.debug(`Direct Link: Read ${dest} → ${fState.val}`);
+                                        respondVal = new Function("value", `return ${data.native.linkedStateConvert}`)(
+                                            respondVal,
+                                        );
                                     } catch (e) {
-                                        this.log.error(`Direct Link: respond ${dest}: ${e.message || e}`);
+                                        this.log.warn(`Direct Link respond convert error for ${dest}: ${e.message}`);
+                                        return;
                                     }
+                                }
+                                if (
+                                    !this.sendValue(
+                                        "respond",
+                                        dest,
+                                        respondVal,
+                                        data.native.dpt,
+                                        `Direct Link response ${data.native.linkedState}`,
+                                    )
+                                ) {
+                                    this.log.debug(`Direct Link: Read ${dest} → ${tools.formatValue(respondVal)}`);
                                 }
                             });
                             break;
@@ -2105,23 +2149,20 @@ class openknx extends utils.Adapter {
                             if (state) {
                                 this.log.debug(`Inbound GroupValue_Read from ${src} GA ${dest} to ${id}`);
                                 if (this.gaList.getDataById(id).native.answer_groupValueResponse) {
+                                    const respondDpt = this.gaList.getDataById(id).native.dpt;
                                     let stateval = state.val;
-                                    try {
-                                        stateval = JSON.parse(state.val);
-                                    } catch {
-                                        /* empty */
+                                    // string DPTs are stored verbatim, other values may be stored as JSON text
+                                    if (!tools.isStringDPT(respondDpt)) {
+                                        try {
+                                            stateval = JSON.parse(state.val);
+                                        } catch {
+                                            /* keep the stored value */
+                                        }
                                     }
-                                    try {
-                                        this.knxConnection.respond(
-                                            dest,
-                                            stateval,
-                                            this.gaList.getDataById(id).native.dpt,
-                                        );
+                                    if (!this.sendValue("respond", dest, stateval, respondDpt, `Response ${id}`)) {
                                         this.log.debug(
                                             `responding to ${dest} with value ${state.val} (queue: ${this.knxConnection.commandQueue?.length || 0})`,
                                         );
-                                    } catch (e) {
-                                        this.log.error(`Failed to respond to ${dest}: ${e.message || e}`);
                                     }
                                 }
                             }

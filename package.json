@@ -36,11 +36,11 @@
   "dependencies": {
     "@iobroker/adapter-core": "^3.4.3",
     "@xmldom/xmldom": "^0.9.12",
-    "@zip.js/zip.js": "^2.22.0",
+    "@zip.js/zip.js": "^2.25.1",
     "ipaddr.js": "^2.5.0",
-    "knxultimate": "^6.2.0",
+    "knxultimate": "^6.4.4",
     "sax": "^1.6.1",
-    "xpath": "^0.0.36"
+    "xpath": "^0.1.0"
   },
   "devDependencies": {
     "@alcalzone/release-script": "^5.2.1",
@@ -50,8 +50,8 @@
     "@iobroker/adapter-dev": "^1.5.0",
     "@iobroker/eslint-config": "^2.3.4",
     "@iobroker/testing": "^6.3.4",
-    "@tsconfig/node22": "^22.0.7",
-    "@types/node": "^22.20.5",
+    "@tsconfig/node22": "^22.0.8",
+    "@types/node": "^22.20.8",
     "typescript": "~6.0.3"
   },
   "main": "main.js",

@@ -348,6 +348,100 @@ describe("module to test: main  => function to test: onStateChange", () => {
         expect(await m.onStateChange(myid4, state)).to.equal("unsupported value");
     });
 
+    // DPT232 is reported as "basic" by knxultimate but must be written as an object
+    const rgbId = namespace + ".rgb1";
+    m.gaList.set(rgbId, "0/0/60", {
+        _id: rgbId,
+        type: "state",
+        common: { role: "state", write: true, type: "object" },
+        native: { address: "0/0/60", dpt: "DPT232.600", valuetype: "basic" },
+    });
+
+    async function writeAndCapture(id, val) {
+        let written;
+        const origWrite = m.knxConnection.write;
+        m.knxConnection.write = (ga, value) => (written = value);
+        try {
+            const result = await m.onStateChange(id, { val, ack: false, ts: 0, lc: 0 });
+            return { result, written };
+        } finally {
+            m.knxConnection.write = origWrite;
+        }
+    }
+
+    it("parses a JSON string for an object DPT reported as basic (DPT232 RGB)", async () => {
+        const { result, written } = await writeAndCapture(rgbId, '{"red":50,"green":120,"blue":240}');
+        expect(result).to.equal("write");
+        expect(written).to.deep.equal({ red: 50, green: 120, blue: 240 });
+    });
+
+    it("does not send a value that cannot be encoded", async () => {
+        const { result, written } = await writeAndCapture(rgbId, '{"red":50}');
+        expect(result).to.equal("encode error");
+        expect(written).to.equal(undefined);
+    });
+
+    // Direct Link: foreign states linked to an RGB GA and to a GA with a failing convert expression
+    const foreignRgbId = "javascript.0.rgb";
+    const linkedRgbId = namespace + ".rgbLinked";
+    m.gaList.set(linkedRgbId, "0/0/61", {
+        _id: linkedRgbId,
+        type: "state",
+        common: { role: "state", write: true, type: "object" },
+        native: { address: "0/0/61", dpt: "DPT232.600", linkedState: foreignRgbId, linkedStateDebounce: 0 },
+    });
+    m.linkedStateMap[foreignRgbId] = linkedRgbId;
+    const foreignTempId = "javascript.0.temp";
+    const linkedTempId = namespace + ".tempLinked";
+    m.gaList.set(linkedTempId, "0/0/62", {
+        _id: linkedTempId,
+        type: "state",
+        common: { role: "value", write: true, type: "number" },
+        native: {
+            address: "0/0/62",
+            dpt: "DPT9.001",
+            linkedState: foreignTempId,
+            linkedStateDebounce: 0,
+            linkedStateConvert: "value.missing()",
+        },
+    });
+    m.linkedStateMap[foreignTempId] = linkedTempId;
+
+    it("Direct Link parses a JSON string for an object DPT", async () => {
+        const { result, written } = await writeAndCapture(foreignRgbId, '{"red":1,"green":2,"blue":3}');
+        expect(result).to.equal("linkedState");
+        expect(written).to.deep.equal({ red: 1, green: 2, blue: 3 });
+    });
+
+    it("Direct Link does not send when the convert expression fails", async () => {
+        const { result, written } = await writeAndCapture(foreignTempId, 20);
+        expect(result).to.equal("convert error");
+        expect(written).to.equal(undefined);
+    });
+
+    it("sendValue responds only with an encodable value", () => {
+        let responded;
+        const origRespond = m.knxConnection.respond;
+        m.knxConnection.respond = (ga, value) => (responded = value);
+        try {
+            expect(m.sendValue("respond", "0/0/60", '{"red":50}', "DPT232.600", "test")).to.equal("encode error");
+            expect(responded).to.equal(undefined);
+            expect(m.sendValue("respond", "0/0/60", '{"red":1,"green":2,"blue":3}', "DPT232.600", "test")).to.equal(
+                null,
+            );
+            expect(responded).to.deep.equal({ red: 1, green: 2, blue: 3 });
+        } finally {
+            m.knxConnection.respond = origRespond;
+        }
+    });
+
+    it("sends a read request regardless of the value", async () => {
+        expect(await m.onStateChange(rgbId, { val: "", ack: false, q: 0x10, ts: 0, lc: 0 })).to.equal("read");
+        expect(await m.onStateChange(rgbId, { val: null, ack: false, c: "GroupValue_Read", ts: 0, lc: 0 })).to.equal(
+            "read",
+        );
+    });
+
     it("returns 'unsupported datatype' for non-string value on unknown DPT", async () => {
         // myid3 has DPT100 (unknown), expects hex string
         const state = { val: 12345, ack: false, ts: 0, lc: 0 };
