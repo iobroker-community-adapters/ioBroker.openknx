@@ -507,6 +507,28 @@ describe("module to test: main  => function to test: onStateChange", () => {
         }
     });
 
+    it("refreshes the decoder on object change without duplicate entries", async () => {
+        const changedId = namespace + ".changed";
+        const obj = dpt => ({
+            _id: changedId,
+            type: "state",
+            common: { role: "value", write: true, type: "number" },
+            native: { address: "0/0/80", dpt },
+        });
+        m.gaList.set(changedId, "0/0/80", obj("DPT1.001"));
+        m.gaList.setDpById(changedId, m.resolveDptConfig("DPT1.001"));
+        await m.onObjectChange(changedId, obj("DPT5.001"));
+        await m.onObjectChange(changedId, obj("DPT5.001"));
+        expect(m.gaList.getIdsByGa("0/0/80")).to.deep.equal([changedId]);
+        expect(m.decodeValue("0/0/80", Buffer.from([0xff]), m.gaList.getDpById(changedId), "DPT5.001")).to.equal(100);
+    });
+
+    it("stores the value of an unknown DPT as hex", () => {
+        expect(m.decodeValue("0/0/81", Buffer.from([0x12, 0xab]), m.resolveDptConfig("DPT100"), "DPT100")).to.equal(
+            "12ab",
+        );
+    });
+
     it("returns 'unsupported datatype' for non-string value on unknown DPT", async () => {
         // myid3 has DPT100 (unknown), expects hex string
         const state = { val: 12345, ack: false, ts: 0, lc: 0 };

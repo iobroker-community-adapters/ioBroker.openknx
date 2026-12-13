@@ -1102,9 +1102,10 @@ class openknx extends utils.Adapter {
         const oldLinked = oldData.native?.linkedState;
         const newLinked = obj?.native?.linkedState;
 
-        // Always update gaList with latest object data (e.g. linkedStateCyclic, threshold, convert)
+        // Always update gaList with latest object data (e.g. linkedStateCyclic, threshold, convert, dpt)
         if (obj) {
             this.gaList.set(id, obj.native.address, obj);
+            this.gaList.setDpById(id, this.resolveDptConfig(obj.native.dpt));
         }
 
         if (oldLinked === newLinked) {
@@ -1440,6 +1441,50 @@ class openknx extends utils.Adapter {
         if (this.linkedWriteDrainTimer) {
             clearInterval(this.linkedWriteDrainTimer);
             this.linkedWriteDrainTimer = undefined;
+        }
+    }
+
+    /**
+     * @param {string} dpt
+     * @returns {import("knxultimate/build/dptlib").DatapointConfig | null} null for an unknown DPT (raw mode)
+     */
+    resolveDptConfig(dpt) {
+        try {
+            return dptlib.resolve(dpt);
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Decodes a received value. Unknown DPTs and values that cannot be decoded are stored as hex,
+     * the format a raw write expects.
+     *
+     * @param {string} ga
+     * @param {Buffer} rawData
+     * @param {import("knxultimate/build/dptlib").DatapointConfig | null} dptConfig null for an unknown DPT
+     * @param {string} dpt
+     * @returns {ioBroker.StateValue} the state value
+     */
+    decodeValue(ga, rawData, dptConfig, dpt) {
+        if (!dptConfig) {
+            return rawData.toString("hex");
+        }
+        try {
+            const jsValue = dptlib.fromBuffer(rawData, dptConfig);
+            if (jsValue == null) {
+                this.log.warn(
+                    `Could not decode GA ${ga} (${dpt}), raw=[${rawData.toString("hex")}]. Check DPT configuration in ETS (buffer length mismatch?).`,
+                );
+                return rawData.toString("hex");
+            }
+            if (typeof jsValue === "bigint") {
+                return jsValue.toString();
+            }
+            return tools.isStringDPT(dpt) ? jsValue : this.convertType(jsValue);
+        } catch (e) {
+            this.log.warn(`Decode error for GA ${ga} (${dpt}): ${e.message}`);
+            return rawData.toString("hex");
         }
     }
 
@@ -1905,13 +1950,7 @@ class openknx extends utils.Adapter {
                 for (const key of this.gaList) {
                     try {
                         const data = this.gaList.getDataById(key);
-                        let dptConfig = null;
-                        try {
-                            dptConfig = dptlib.resolve(data.native.dpt);
-                        } catch {
-                            // Unknown DPT - will use raw mode
-                        }
-                        this.gaList.setDpById(key, dptConfig);
+                        this.gaList.setDpById(key, this.resolveDptConfig(data.native.dpt));
 
                         if (data.native.autoread && this.config.autoreadEnabled) {
                             autoreadGAs.push(data.native.address);
@@ -2158,28 +2197,10 @@ class openknx extends utils.Adapter {
                     continue;
                 }
 
-                // Decode value manually (no Datapoint class)
                 // We do this for both incoming telegrams AND our own echoed messages.
                 let convertedVal;
-                if (rawData && dptConfig && (evt === "GroupValue_Write" || evt === "GroupValue_Response")) {
-                    try {
-                        const jsValue = dptlib.fromBuffer(rawData, dptConfig);
-                        if (jsValue == null) {
-                            this.log.warn(
-                                `Could not decode GA ${dest} (${data.native.dpt}), raw=[${rawData.toString("hex")}]. Check DPT configuration in ETS (buffer length mismatch?).`,
-                            );
-                            convertedVal = rawData.toString("hex");
-                        } else if (typeof jsValue === "bigint") {
-                            convertedVal = jsValue.toString();
-                        } else if (tools.isStringDPT(data.native.dpt)) {
-                            convertedVal = jsValue;
-                        } else {
-                            convertedVal = this.convertType(jsValue);
-                        }
-                    } catch (e) {
-                        this.log.warn(`Decode error for GA ${dest} (${data.native.dpt}): ${e.message}`);
-                        convertedVal = rawData.toString("hex");
-                    }
+                if (rawData && (evt === "GroupValue_Write" || evt === "GroupValue_Response")) {
+                    convertedVal = this.decodeValue(dest, rawData, dptConfig, data.native.dpt);
                 }
 
                 switch (evt) {
