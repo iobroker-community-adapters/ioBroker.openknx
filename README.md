@@ -77,6 +77,8 @@ Recommended order (start with the cheapest step, only escalate if needed):
 - read responses keep string DPT values verbatim
 - DPT24 (variable-length text) is handled as string DPT
 - read requests are sent regardless of the state value
+- TunnelTCP works without KNX Secure (plain TCP)
+- warn when the KNX interface does not confirm a telegram, check the connection right away after a missing confirmation or a stuck send queue
 - update dependencies
 
 <!--

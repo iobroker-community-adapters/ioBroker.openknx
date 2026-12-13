@@ -442,6 +442,63 @@ describe("module to test: main  => function to test: onStateChange", () => {
         );
     });
 
+    async function captureOutcomes(isConnected, run) {
+        const warnings = [];
+        let probes = 0;
+        const origWarn = m.log.warn;
+        const origConnection = m.knxConnection;
+        m.log.warn = msg => warnings.push(msg);
+        m.knxConnection = { isConnected: () => isConnected, checkConnection: () => ++probes > 0 };
+        try {
+            await run();
+            await wait(0);
+            return { warnings, probes };
+        } finally {
+            m.log.warn = origWarn;
+            m.knxConnection = origConnection;
+            m.unconfirmedByGa.clear();
+            m.lastConnectionProbe = 0;
+        }
+    }
+    const lDataConTimeout = () => {
+        const RequestTimeoutError = require("knxultimate/build/errors/RequestTimeoutError").default;
+        return new RequestTimeoutError("no L_Data.con received");
+    };
+    const negativeConfirmation = () => {
+        const ConfirmationError = require("knxultimate/build/errors/ConfirmationError").default;
+        return new ConfirmationError("the KNX interface could not send the telegram to the bus");
+    };
+
+    it("warns about unconfirmed telegrams and checks the connection at most every 5 minutes", async () => {
+        let count;
+        const { warnings, probes } = await captureOutcomes(true, async () => {
+            m.watchOutcome(Promise.reject(lDataConTimeout()), "write", "0/0/70", "test");
+            m.watchOutcome(Promise.reject(lDataConTimeout()), "write", "0/0/70", "test");
+            await wait(0);
+            count = m.unconfirmedByGa.get("0/0/70").count;
+            m.watchOutcome(Promise.resolve(), "write", "0/0/70", "test");
+            m.watchOutcome(Promise.reject(negativeConfirmation()), "write", "0/0/71", "test");
+            m.watchOutcome(Promise.reject(lDataConTimeout()), "read", "0/0/72", "test");
+        });
+        expect(count).to.equal(2);
+        // one warning per GA and minute; a confirmed telegram does not re-arm the connection check
+        expect(warnings).to.have.length(3);
+        expect(probes).to.equal(1);
+    });
+
+    it("logs transport failures and rejections after a disconnect only at debug level", async () => {
+        const connected = await captureOutcomes(true, async () => {
+            m.watchOutcome(Promise.reject(new Error("The telegram could not be sent")), "write", "0/0/73", "test");
+        });
+        const disconnected = await captureOutcomes(false, async () => {
+            m.watchOutcome(Promise.reject(lDataConTimeout()), "write", "0/0/74", "test");
+        });
+        for (const { warnings, probes } of [connected, disconnected]) {
+            expect(warnings).to.have.length(0);
+            expect(probes).to.equal(0);
+        }
+    });
+
     it("returns 'unsupported datatype' for non-string value on unknown DPT", async () => {
         // myid3 has DPT100 (unknown), expects hex string
         const state = { val: 12345, ack: false, ts: 0, lc: 0 };

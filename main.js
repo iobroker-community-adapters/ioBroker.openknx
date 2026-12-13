@@ -60,6 +60,8 @@ class openknx extends utils.Adapter {
         this.queueHealthTimer = undefined;
         this.queueStuckSinceMs = 0; // ms timestamp when stuck condition first observed
         this.ackTimeoutByGa = new Map(); // ga → count of ACK timeouts since last connect
+        this.unconfirmedByGa = new Map(); // ga → {count, warnedAt} of telegrams without confirmation since last connect
+        this.lastConnectionProbe = 0; // ms timestamp of the last checkConnection() call
 
         // redirect log from KNXUltimate (winston-based logStream) to adapter log
         // Collapse multiline messages (stack traces) into a single line
@@ -486,7 +488,12 @@ class openknx extends utils.Adapter {
                         break;
                     }
                     try {
-                        this.knxConnection.read(gaData.native.address);
+                        this.watchOutcome(
+                            this.knxConnection.read(gaData.native.address),
+                            "read",
+                            gaData.native.address,
+                            `Read ${readId}`,
+                        );
                         this.trackOutboundWrite("read");
                         this.log.debug(`Outbound GroupValue_Read to GA ${gaData.native.address} (via read command)`);
                         if (obj.callback) {
@@ -966,7 +973,7 @@ class openknx extends utils.Adapter {
             // interface to trigger GrouValue_Read is this object comment or StateQuality 16
             this.log.debug(`Outbound GroupValue_Read to GA ${ga}`);
             try {
-                this.knxConnection.read(ga);
+                this.watchOutcome(this.knxConnection.read(ga), "read", ga, `Read ${id}`);
                 this.trackOutboundWrite("read");
             } catch (e) {
                 this.log.warn(`GroupValue_Read failed for ${ga}: ${e.message}`);
@@ -1036,7 +1043,12 @@ class openknx extends utils.Adapter {
                 if (isRaw) {
                     // KNXUltimate requires bitlength as 3rd parameter
                     const bitlength = rawVal.byteLength * 8;
-                    this.knxConnection.writeRaw(ga, rawVal, bitlength);
+                    this.watchOutcome(
+                        this.knxConnection.writeRaw(ga, rawVal, bitlength),
+                        "writeRaw",
+                        ga,
+                        `Write ${id}`,
+                    );
                     this.trackOutboundWrite("raw");
                     return "write raw";
                 }
@@ -1349,6 +1361,7 @@ class openknx extends utils.Adapter {
                 if (stuck) {
                     if (this.queueStuckSinceMs === 0) {
                         this.queueStuckSinceMs = Date.now();
+                        this.probeConnection("KNX send queue stuck");
                     }
                     const stuckSec = Math.round((Date.now() - this.queueStuckSinceMs) / 1000);
                     if (stuckSec >= 120) {
@@ -1448,12 +1461,67 @@ class openknx extends utils.Adapter {
                 this.log.warn(`${label}: ${prepared.message} for GA ${ga} (DPT ${dpt}), not sent`);
                 return prepared.error;
             }
-            this.knxConnection[service](ga, prepared.value, dpt);
+            this.watchOutcome(this.knxConnection[service](ga, prepared.value, dpt), service, ga, label);
         } catch (e) {
             this.log.error(`${label}: ${service} to ${ga} failed: ${e.message || e}`);
             return `${service} error`;
         }
         return null;
+    }
+
+    /**
+     * Reports telegrams the KNX interface did not confirm. Transport failures and disconnects
+     * reject all pending telegrams at once and are reported by the connection handling,
+     * so they are only logged at debug level.
+     *
+     * @param {Promise<void> | undefined} outcome result of a knxultimate send call
+     * @param {string} service write, respond, read or writeRaw
+     * @param {string} ga group address
+     * @param {string} label prefix for log messages
+     */
+    watchOutcome(outcome, service, ga, label) {
+        if (typeof outcome?.catch !== "function") {
+            return;
+        }
+        outcome.catch(e => {
+            const msg = e?.message || String(e);
+            const telegramError = e?.name === "ConfirmationError" || e?.name === "RequestTimeoutError";
+            if (!telegramError || this.stopping || !this.knxConnection?.isConnected?.()) {
+                this.log.debug(`${label}: ${service} to ${ga} not confirmed: ${msg}`);
+                return;
+            }
+            const entry = this.unconfirmedByGa.get(ga) || { count: 0, warnedAt: 0 };
+            entry.count++;
+            this.unconfirmedByGa.set(ga, entry);
+            const now = Date.now();
+            if (now - entry.warnedAt >= 60000) {
+                entry.warnedAt = now;
+                this.log.warn(
+                    `${label}: ${service} to ${ga} not confirmed by the KNX interface (${entry.count}x since connect): ${msg}`,
+                );
+            } else {
+                this.log.debug(`${label}: ${service} to ${ga} not confirmed (${entry.count}x since connect): ${msg}`);
+            }
+            if (e.name === "RequestTimeoutError") {
+                this.probeConnection("No L_Data.con received");
+            }
+        });
+    }
+
+    /**
+     * Asks the gateway for the tunnel state right away instead of waiting for the next heartbeat.
+     * Each call restarts the heartbeat and its failure count, so it runs at most every 5 minutes,
+     * well above the time the heartbeat needs to detect a dead connection.
+     *
+     * @param {string} reason log text
+     */
+    probeConnection(reason) {
+        const now = Date.now();
+        if (now - this.lastConnectionProbe < 300000 || !this.knxConnection?.checkConnection?.()) {
+            return;
+        }
+        this.lastConnectionProbe = now;
+        this.log.info(`${reason}, checking the KNX connection`);
     }
 
     trackOutboundWrite(mode, ga) {
@@ -1560,6 +1628,15 @@ class openknx extends utils.Adapter {
                     `${totalAckTimeouts} ACK-Timeouts auf GAs: ${gaList}. Gerät(e) antworten nicht auf den Bus. ETS-Group-Monitor prüfen.`,
                 );
             }
+        }
+
+        if (this.unconfirmedByGa.size > 0) {
+            const gaList = [...this.unconfirmedByGa.entries()]
+                .sort((a, b) => b[1].count - a[1].count)
+                .slice(0, 3)
+                .map(([ga, { count }]) => `${ga}×${count}`)
+                .join(", ");
+            recs.push(`Telegramme ohne Bestätigung der KNX-Schnittstelle (L_Data.con) auf GAs: ${gaList}.`);
         }
 
         for (const r of recs) {
@@ -1694,25 +1771,6 @@ class openknx extends utils.Adapter {
             loglevel: this._knxultimateLogLevel(),
         };
 
-        // TunnelTCP precheck: knxultimate's TCP path always runs the KNX Secure
-        // session handshake on connect — there is no plain (non-secure) TCP tunnel
-        // implementation. Without credentials the connect either hangs or throws
-        // an opaque error deep inside secureBuildSessionAuthenticate. Fail fast.
-        if (hostProtocol === "TunnelTCP") {
-            const hasKeyring = !!(this.config.knxKeysContent && this.config.knxKeysPassword);
-            const hasManualPassword = !!this.config.tunnelUserPassword;
-            if (!hasKeyring && !hasManualPassword) {
-                this.log.error(
-                    "TunnelTCP requires KNX Secure credentials (keyring or tunnel password). " +
-                        "Plain TCP tunnel is not supported by knxultimate. " +
-                        "Either: (a) enable KNX Secure and provide a .knxkeys file + password from ETS, " +
-                        "(b) enable KNX Secure and provide Tunnel User Password + ID, " +
-                        "or (c) switch the protocol to TunnelUDP.",
-                );
-                return;
-            }
-        }
-
         // KNX Secure options
         if (this.config.isSecureKNXEnabled) {
             // Validate that at least one complete authentication source is configured.
@@ -1803,6 +1861,8 @@ class openknx extends utils.Adapter {
                 `Active settings: waitForAck=${this.waitForAck}, maxSendRate=${Number(this.config.maxSendRate) || 0} tel/s, sendInterval=${this.effectiveSendInterval}ms, autoread=${!!this.config.autoreadEnabled}`,
             );
             this.ackTimeoutByGa.clear();
+            this.unconfirmedByGa.clear();
+            this.lastConnectionProbe = 0;
             this.setState("info.messagecount", 0, true);
 
             // MDT IP-Router/Interface compatibility check: warn when settings are
@@ -1897,7 +1957,12 @@ class openknx extends utils.Adapter {
                             return;
                         }
                         try {
-                            this.knxConnection.read(autoreadGAs[i]);
+                            this.watchOutcome(
+                                this.knxConnection.read(autoreadGAs[i]),
+                                "read",
+                                autoreadGAs[i],
+                                "Autoread",
+                            );
                             this.trackOutboundWrite("autoread");
                             this.log.debug(`Autoread GroupValueRead sent ${autoreadGAs[i]}`);
                         } catch (e) {
