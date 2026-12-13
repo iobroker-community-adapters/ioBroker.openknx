@@ -444,17 +444,21 @@ describe("module to test: main  => function to test: onStateChange", () => {
 
     async function captureOutcomes(isConnected, run) {
         const warnings = [];
+        const infos = [];
         let probes = 0;
         const origWarn = m.log.warn;
+        const origInfo = m.log.info;
         const origConnection = m.knxConnection;
         m.log.warn = msg => warnings.push(msg);
+        m.log.info = msg => infos.push(msg);
         m.knxConnection = { isConnected: () => isConnected, checkConnection: () => ++probes > 0 };
         try {
             await run();
             await wait(0);
-            return { warnings, probes };
+            return { warnings, infos, probes };
         } finally {
             m.log.warn = origWarn;
+            m.log.info = origInfo;
             m.knxConnection = origConnection;
             m.unconfirmedByGa.clear();
             m.lastConnectionProbe = 0;
@@ -469,9 +473,9 @@ describe("module to test: main  => function to test: onStateChange", () => {
         return new ConfirmationError("the KNX interface could not send the telegram to the bus");
     };
 
-    it("warns about unconfirmed telegrams and checks the connection at most every 5 minutes", async () => {
+    it("reports unconfirmed telegrams and checks the connection at most every 5 minutes", async () => {
         let count;
-        const { warnings, probes } = await captureOutcomes(true, async () => {
+        const { warnings, infos, probes } = await captureOutcomes(true, async () => {
             m.watchOutcome(Promise.reject(lDataConTimeout()), "write", "0/0/70", "test");
             m.watchOutcome(Promise.reject(lDataConTimeout()), "write", "0/0/70", "test");
             await wait(0);
@@ -481,8 +485,11 @@ describe("module to test: main  => function to test: onStateChange", () => {
             m.watchOutcome(Promise.reject(lDataConTimeout()), "read", "0/0/72", "test");
         });
         expect(count).to.equal(2);
-        // one warning per GA and minute; a confirmed telegram does not re-arm the connection check
-        expect(warnings).to.have.length(3);
+        // one report per GA and minute: negative confirmation as warning, timeout as info;
+        // a confirmed telegram does not re-arm the connection check
+        expect(warnings).to.have.length(1);
+        expect(warnings[0]).to.contain("0/0/71");
+        expect(infos.filter(msg => msg.includes("not confirmed"))).to.have.length(2);
         expect(probes).to.equal(1);
     });
 
@@ -493,8 +500,9 @@ describe("module to test: main  => function to test: onStateChange", () => {
         const disconnected = await captureOutcomes(false, async () => {
             m.watchOutcome(Promise.reject(lDataConTimeout()), "write", "0/0/74", "test");
         });
-        for (const { warnings, probes } of [connected, disconnected]) {
+        for (const { warnings, infos, probes } of [connected, disconnected]) {
             expect(warnings).to.have.length(0);
+            expect(infos).to.have.length(0);
             expect(probes).to.equal(0);
         }
     });

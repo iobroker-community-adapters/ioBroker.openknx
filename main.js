@@ -60,7 +60,7 @@ class openknx extends utils.Adapter {
         this.queueHealthTimer = undefined;
         this.queueStuckSinceMs = 0; // ms timestamp when stuck condition first observed
         this.ackTimeoutByGa = new Map(); // ga → count of ACK timeouts since last connect
-        this.unconfirmedByGa = new Map(); // ga → {count, warnedAt} of telegrams without confirmation since last connect
+        this.unconfirmedByGa = new Map(); // ga → {count, reportedAt} of telegrams without confirmation since last connect
         this.lastConnectionProbe = 0; // ms timestamp of the last checkConnection() call
 
         // redirect log from KNXUltimate (winston-based logStream) to adapter log
@@ -1470,9 +1470,10 @@ class openknx extends utils.Adapter {
     }
 
     /**
-     * Reports telegrams the KNX interface did not confirm. Transport failures and disconnects
-     * reject all pending telegrams at once and are reported by the connection handling,
-     * so they are only logged at debug level.
+     * Reports telegrams the KNX interface did not confirm. A negative confirmation means the
+     * telegram did not reach the bus (warn); after a timeout it may still have (info).
+     * Transport failures and disconnects reject all pending telegrams at once and are reported
+     * by the connection handling, so they are only logged at debug level.
      *
      * @param {Promise<void> | undefined} outcome result of a knxultimate send call
      * @param {string} service write, respond, read or writeRaw
@@ -1490,13 +1491,14 @@ class openknx extends utils.Adapter {
                 this.log.debug(`${label}: ${service} to ${ga} not confirmed: ${msg}`);
                 return;
             }
-            const entry = this.unconfirmedByGa.get(ga) || { count: 0, warnedAt: 0 };
+            const entry = this.unconfirmedByGa.get(ga) || { count: 0, reportedAt: 0 };
             entry.count++;
             this.unconfirmedByGa.set(ga, entry);
             const now = Date.now();
-            if (now - entry.warnedAt >= 60000) {
-                entry.warnedAt = now;
-                this.log.warn(
+            if (now - entry.reportedAt >= 60000) {
+                entry.reportedAt = now;
+                const level = e.name === "ConfirmationError" ? "warn" : "info";
+                this.log[level](
                     `${label}: ${service} to ${ga} not confirmed by the KNX interface (${entry.count}x since connect): ${msg}`,
                 );
             } else {
@@ -1755,6 +1757,7 @@ class openknx extends utils.Adapter {
             );
         }
 
+        const isTunnel = hostProtocol === "TunnelUDP" || hostProtocol === "TunnelTCP";
         const knxOptions = {
             hostProtocol,
             ipAddr,
@@ -1762,7 +1765,7 @@ class openknx extends utils.Adapter {
             // A tunnel sends with the address the gateway assigned to it (empty = adopt it from the
             // connect response). Some interfaces confirm a frame with another source address
             // only as L_Data.ind, never as L_Data.con.
-            physAddr: hostProtocol === "Multicast" ? this.config.eibadr || "0.0.0" : "",
+            physAddr: isTunnel ? "" : this.config.eibadr || "0.0.0",
             interface: ifaceName,
             KNXQueueSendIntervalMilliseconds: this.effectiveSendInterval,
             // https://github.com/Supergiovane/node-red-contrib-knx-ultimate/issues/78
@@ -1861,9 +1864,9 @@ class openknx extends utils.Adapter {
                 this.knxConnection?._options?.localIPAddress || this.knxConnection?._options?.localSocketAddress || "";
             this.log.info(`Connected! channelID=${chId} physAddr=${pa}${boundIp ? ` (bound to ${boundIp})` : ""}`);
             const configuredPa = this.config.eibadr;
-            if (hostProtocol !== "Multicast" && configuredPa && configuredPa !== "0.0.0" && configuredPa !== pa) {
+            if (isTunnel && configuredPa && configuredPa !== "0.0.0" && configuredPa !== pa) {
                 this.log.info(
-                    `Physical KNX address ${configuredPa} is only used for Multicast, the gateway assigned ${pa} to this tunnel`,
+                    `Physical KNX address ${configuredPa} is not used for tunnelling, the gateway assigned ${pa} to this tunnel`,
                 );
             }
             this.log.info(
