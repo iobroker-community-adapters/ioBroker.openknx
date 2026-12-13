@@ -1759,7 +1759,10 @@ class openknx extends utils.Adapter {
             hostProtocol,
             ipAddr,
             ipPort: this.config.gwipport,
-            physAddr: this.config.eibadr || "0.0.0",
+            // A tunnel sends with the address the gateway assigned to it (empty = adopt it from the
+            // connect response). Some interfaces confirm a frame with another source address
+            // only as L_Data.ind, never as L_Data.con.
+            physAddr: hostProtocol === "Multicast" ? this.config.eibadr || "0.0.0" : "",
             interface: ifaceName,
             KNXQueueSendIntervalMilliseconds: this.effectiveSendInterval,
             // https://github.com/Supergiovane/node-red-contrib-knx-ultimate/issues/78
@@ -1857,6 +1860,12 @@ class openknx extends utils.Adapter {
             const boundIp =
                 this.knxConnection?._options?.localIPAddress || this.knxConnection?._options?.localSocketAddress || "";
             this.log.info(`Connected! channelID=${chId} physAddr=${pa}${boundIp ? ` (bound to ${boundIp})` : ""}`);
+            const configuredPa = this.config.eibadr;
+            if (hostProtocol !== "Multicast" && configuredPa && configuredPa !== "0.0.0" && configuredPa !== pa) {
+                this.log.info(
+                    `Physical KNX address ${configuredPa} is only used for Multicast, the gateway assigned ${pa} to this tunnel`,
+                );
+            }
             this.log.info(
                 `Active settings: waitForAck=${this.waitForAck}, maxSendRate=${Number(this.config.maxSendRate) || 0} tel/s, sendInterval=${this.effectiveSendInterval}ms, autoread=${!!this.config.autoreadEnabled}`,
             );
