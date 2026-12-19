@@ -79,6 +79,7 @@ Recommended order (start with the cheapest step, only escalate if needed):
 - read requests are sent regardless of the state value
 - TunnelTCP works without KNX Secure (plain TCP)
 - warn when the KNX interface does not confirm a telegram, check the connection right away after a missing confirmation or a stuck send queue
+- admin: "Local IPv4 network interface" offers "Automatic", a stored address that no longer exists is shown as not available instead of silently replaced
 - update dependencies
 
 <!--
