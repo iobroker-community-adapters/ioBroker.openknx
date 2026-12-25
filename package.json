@@ -34,7 +34,7 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
-    "@iobroker/adapter-core": "^3.4.3",
+    "@iobroker/adapter-core": "^3.5.0",
     "@xmldom/xmldom": "^0.9.12",
     "@zip.js/zip.js": "^2.25.1",
     "ipaddr.js": "^2.5.0",
