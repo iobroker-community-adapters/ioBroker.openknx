@@ -39,7 +39,7 @@
     "@zip.js/zip.js": "^2.25.1",
     "ipaddr.js": "^2.5.0",
     "knxultimate": "^6.4.4",
-    "sax": "^1.6.1",
+    "sax": "^1.8.1",
     "xpath": "^0.1.0"
   },
   "devDependencies": {
