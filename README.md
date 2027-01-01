@@ -70,7 +70,7 @@ Recommended order (start with the cheapest step, only escalate if needed):
 ## Changelog
 
 ### **WORK IN PROGRESS**
-- (copilot) Adapter requires node.js >= 22.19.0 now
+- (copilot) Adapter requires node.js >= 22.22.2 now
 - fix writing object DPTs (e.g. DPT232 RGB) passed as JSON string, also for Direct Link and read responses (#789)
 - do not send or acknowledge a value that cannot be encoded for the DPT
 - Direct Link: read responses use the convert expression, a failing expression no longer sends the original value
