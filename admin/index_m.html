@@ -189,6 +189,8 @@
 
                 //fill dropdown list from adapter-settings.js
                 getIPs(function (ips) {
+                    // empty value = the adapter picks the interface on every connect
+                    $("#localInterface").append($("<option>").val("").text(_("Automatic")));
                     for (var i = 0; i < ips.length; i++) {
                         if (
                             ips[i].family.indexOf("ipv4") > -1 &&
@@ -200,7 +202,20 @@
                             );
                         }
                     }
-                    var iface = settings.localInterface || $("#localInterface option:first").val() || "";
+                    var iface = settings.localInterface || "";
+                    // keep a stored address that no longer exists visible instead of showing another one
+                    if (
+                        iface &&
+                        !$("#localInterface option").filter(function () {
+                            return this.value === iface;
+                        }).length
+                    ) {
+                        $("#localInterface").append(
+                            $("<option>")
+                                .val(iface)
+                                .text(iface + " (" + _("not available") + ")"),
+                        );
+                    }
                     $("#localInterface.value").val(iface).select();
                 });
                 // Initialize hostProtocol dropdown
@@ -477,32 +492,28 @@
             }
 
             function processDetectInterface() {
-                if ($("#localInterface")[0].value == "") {
-                    showMessage(_("Please select your local network interface first."));
-                } else {
-                    disableAllButtons();
-                    window.isProcessingRequest = true;
-                    showToast(null, _('Gateway detection started, this takes about 20 seconds...'), null, 18000);
-                    sendTo(null, "detectInterface", { ip: $("#localInterface")[0].value }, function (result) {
-                        if (!result || result.error || result.devicesFound == 0) {
-                            showMessage(_("no KNX gateway found"));
-                            $("#detectedInterfaces").html('');
+                disableAllButtons();
+                window.isProcessingRequest = true;
+                showToast(null, _('Gateway detection started, this takes about 20 seconds...'), null, 18000);
+                sendTo(null, "detectInterface", { ip: $("#localInterface")[0].value }, function (result) {
+                    if (!result || result.error || result.devicesFound == 0) {
+                        showMessage(_("no KNX gateway found"));
+                        $("#detectedInterfaces").html('');
+                    } else {
+                        if (result.interfaces) {
+                            applyDetectedInterface(result.interfaces[0]);
+                            showDetectedInterfaces(result.interfaces);
                         } else {
-                            if (result.interfaces) {
-                                applyDetectedInterface(result.interfaces[0]);
-                                showDetectedInterfaces(result.interfaces);
-                            } else {
-                                // fallback for older adapter versions without interfaces array
-                                $("#deviceName")[0].innerHTML = result.deviceName;
-                                $("#gwip").val(result.ip).change();
-                                $("#eibadr").val(result.knxAdr).change();
-                                $("#gwipport").val(result.port).change();
-                                $("#detectedInterfaces").html('');
-                            }
+                            // fallback for older adapter versions without interfaces array
+                            $("#deviceName")[0].innerHTML = result.deviceName;
+                            $("#gwip").val(result.ip).change();
+                            $("#eibadr").val(result.knxAdr).change();
+                            $("#gwipport").val(result.port).change();
+                            $("#detectedInterfaces").html('');
                         }
-                        window.isProcessingRequest = false;
-                    });
-                }
+                    }
+                    window.isProcessingRequest = false;
+                });
             }
 
             // KNX gateway manufacturer OUI lookup (IEEE MA-L 6 chars, MA-M 7 chars, MA-S 9 chars)
