@@ -79,6 +79,7 @@ Recommended order (start with the cheapest step, only escalate if needed):
 - read requests are sent regardless of the state value
 - TunnelTCP works without KNX Secure (plain TCP)
 - warn when the KNX interface does not confirm a telegram, check the connection right away after a missing confirmation or a stuck send queue
+- remove the unused npm scripts build, prebuild and watch, dev-server starts again
 - update dependencies
 
 <!--
